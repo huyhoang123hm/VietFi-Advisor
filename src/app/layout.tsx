@@ -38,7 +38,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="vi" className="dark">
+    <html lang="vi" className="dark" suppressHydrationWarning>
       <head>
         <link rel="manifest" href="/manifest.json" />
         <meta name="theme-color" content="#0A0B0F" />
@@ -49,7 +49,7 @@ export default function RootLayout({
         />
         <link rel="apple-touch-icon" href="/assets/icon-192.png" />
       </head>
-      <body className={`${notoSans.variable} font-sans antialiased`}>
+      <body className={`${notoSans.variable} font-sans antialiased`} suppressHydrationWarning>
         {children}
         <Script src="/sw-register.js" strategy="afterInteractive" />
       </body>

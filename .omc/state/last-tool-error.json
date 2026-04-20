@@ -1,0 +1,7 @@
+{
+  "tool_name": "Bash",
+  "tool_input_preview": "{\"command\":\"gh auth switch the-hng-atelier && gh auth status && git push -u origin master\",\"timeout\":100000,\"description\":\"Switch GitHub CLI to the other authenticated account and retry pushing to ori...",
+  "error": "Exit code 1\naccepts 0 arg(s), received 1",
+  "timestamp": "2026-04-20T10:20:15.229Z",
+  "retry_count": 2
+}

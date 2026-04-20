@@ -1108,10 +1108,6 @@ function FAQ() {
       q: "VietFi có phải lời khuyên đầu tư không?",
       a: "Không. VietFi cung cấp phân tích và gợi ý dựa trên dữ liệu, KHÔNG phải lời khuyên đầu tư.",
     },
-    {
-      q: "Vẹt Vàng AI hoạt động như thế nào?",
-      a: 'Mascot AI có 3 chế độ: Mổ (roast khi vượt hũ), Khen (hype khi tiết kiệm tốt), Thâm (passive-aggressive khi sắp vượt). Ghi chi tiêu = "cho vẹt ăn" → tích XP → level up.',
-    },
   ];
 
   const [openIdx, setOpenIdx] = useState<number | null>(null);

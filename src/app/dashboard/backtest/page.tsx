@@ -579,11 +579,11 @@ function BacktestInner() {
                                 </div>
                             </motion.div>
                         )}
-                        {/* Disclaimer */}
-                        <p className="text-[11px] text-white/20 text-center mt-6">
-                            ⚠️ Kết quả backtest dựa trên dữ liệu lịch sử cuối ngày (End-Of-Day) để tối ưu swing-trading. Hiệu suất quá khứ KHÔNG đảm bảo lợi nhuận tương lai.
-                        </p>
                     </AnimatePresence>
+                    {/* Disclaimer */}
+                    <p className="text-[11px] text-white/20 text-center mt-6">
+                        ⚠️ Kết quả backtest dựa trên dữ liệu lịch sử cuối ngày (End-Of-Day) để tối ưu swing-trading. Hiệu suất quá khứ KHÔNG đảm bảo lợi nhuận tương lai.
+                    </p>
                 </div>
             </div>
         </div>

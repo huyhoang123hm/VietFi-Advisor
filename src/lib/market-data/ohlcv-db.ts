@@ -9,17 +9,44 @@
 import { createClient } from "@supabase/supabase-js";
 import type { OHLCVBar } from "./price-history";
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
+// Clients are cached to avoid re-creation
+let adminClient: any = null;
+let readClient: any = null;
 
-// Server-side only client (service role — bypass RLS)
-function getServerClient() {
-    if (!supabaseUrl || !supabaseServiceKey) {
-        throw new Error("Missing Supabase env vars: NEXT_PUBLIC_SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY");
+function getServerClient(isAdmin = false) {
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+    // Admin client (Service Role) - Required for writes
+    if (isAdmin) {
+        if (adminClient) return adminClient;
+        
+        const isValidServiceKey = serviceKey && serviceKey !== "your_service_role_key_here";
+        if (!isValidServiceKey) {
+            throw new Error("SUPABASE_SERVICE_ROLE_KEY is missing or invalid. Admin operations (writes) are disabled.");
+        }
+        
+        adminClient = createClient(supabaseUrl, serviceKey, {
+            auth: { persistSession: false },
+        });
+        return adminClient;
     }
-    return createClient(supabaseUrl, supabaseServiceKey, {
+
+    // Read client - Prefer Service Role, fallback to Anon
+    if (readClient) return readClient;
+
+    const isValidServiceKey = serviceKey && serviceKey !== "your_service_role_key_here";
+    const keyToUse = isValidServiceKey ? serviceKey : anonKey;
+
+    if (!keyToUse) {
+        throw new Error("Missing Supabase keys (Service Role or Anon Key).");
+    }
+
+    readClient = createClient(supabaseUrl, keyToUse, {
         auth: { persistSession: false },
     });
+    return readClient;
 }
 
 // ── Read ──
@@ -63,7 +90,7 @@ export async function upsertOHLCV(
     bars: OHLCVBar[]
 ): Promise<number> {
     if (bars.length === 0) return 0;
-    const client = getServerClient();
+    const client = getServerClient(true);
 
     const rows = bars.map((b) => ({
         ticker: ticker.toUpperCase(),

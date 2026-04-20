@@ -29,13 +29,16 @@ npm run test:e2e:headed # Playwright E2E in headed mode
 npm run test:e2e:debug  # Playwright E2E debug mode
 ```
 
-**Required env vars** (documented in README):
+**Required env vars:**
 ```
-GEMINI_API_KEY=          # Required — Google AI API key (or VERTEX_API for Gemini on GCloud)
-GEMINI_BASE_URL=         # Optional — proxy URL (e.g. Cloudflare Worker)
+GEMINI_API_KEY=          # Google AI API key (primary)
+OPENAI_API_KEY=          # OpenAI API key (fallback)
+ZEN_API_KEY=             # OpenCode Zen API key (optional)
+AI_PROVIDER=             # "gemini" | "openai" | "zen" (default: gemini)
+GEMINI_BASE_URL=         # Optional — proxy URL
 NEXT_PUBLIC_SUPABASE_URL=
 NEXT_PUBLIC_SUPABASE_ANON_KEY=
-CRON_SECRET=
+CRON_SECRET=             # Auth for /api/cron/* endpoints
 ```
 
 ---
@@ -45,20 +48,73 @@ CRON_SECRET=
 ### Strategic Guidelines (WDA2026 Core Philosophy)
 
 1. **Vercel Cron Limits & Client-Side First:** Vercel Hobby limits cron jobs to 1/day and 10s execution. Therefore, MAXIMIZE client-side processing (localStorage) and avoid heavy server-side background tasks.
-2. **Generative AI Usage:** Use `gemini-batch.ts` for bulk AI processing (e.g., Morning Briefs, News summaries) to save costs and avoid timeouts. Reserve the interactive streaming `api/chat` strictly for user conversations.
-3. **Mascot Persona (CRITICAL VIRAL FEATURE):** Vẹt Vàng (Golden Parrot) MUST BE the most sarcastic, street-smart, and brutally honest financial advisor in Vietnam. Do not write polite, generic AI responses. The chat is the core viral loop to build user habits.
+2. **Generative AI Usage:** Use `infrastructure/llm/batch.ts` for bulk AI processing (Morning Briefs, News summaries) to save costs. Reserve interactive streaming for user conversations only.
+3. **Mascot Persona (CRITICAL VIRAL FEATURE):** Vẹt Vàng MUST BE the most sarcastic, street-smart, and brutally honest financial advisor in Vietnam. Do not write polite, generic AI responses.
+4. **DDD Layers:** Follow Domain → Application → Infrastructure separation. Domain logic has ZERO imports from infrastructure.
+
+### DDD Architecture (3 layers)
+
+```
+src/lib/
+├── domain/           # Pure logic, no I/O, no framework imports
+│   ├── gamification/rules.ts    # XP table, levels, RBAC roles
+│   ├── market/types.ts          # Market snapshot types
+│   ├── personal-finance/types.ts
+│   └── backtest/types.ts
+├── application/      # Use cases / orchestration
+│   ├── gamification/            # Gamification use-case (orchestrates domain + persistence)
+│   ├── market-data/             # DataService, Indicators, MarketRegime
+│   ├── market-alert/            # Push notification logic
+│   ├── morning-brief/           # Morning brief generation
+│   └── strategy-engine/         # StrategyManager, Ranking, strategies/
+└── infrastructure/   # External integrations
+    ├── llm/                     # Unified LLM client (Gemini/OpenAI/Zen)
+    ├── market-api/              # Market data API adapters
+    └── persistence/             # localStorage adapter
+```
+
+**Rules:**
+- `domain/` can NEVER import from `application/` or `infrastructure/`
+- `application/` can import from `domain/` and `infrastructure/`
+- `infrastructure/` can import from `domain/` only
+- Legacy barrel files (`gemini.ts`, `storage.ts`, `rbac.ts`) re-export from new locations with `@deprecated` tags
 
 ### AI Chat Pipeline (3-tier fallback — always check tiers in order)
 
-1. **Regex expense parser** (`src/lib/expense-parser.ts`) — parses `"phở 30k"` → `{item, amount, category}` with 0 API calls. Check this first when adding expense-parsing logic.
-2. **Scripted responses** (`src/lib/scripted-responses.ts`) — 500+ canned responses across 25 intents. Each entry has `ttsText` (emoji-free, for TTS). Add new responses here before reaching Gemini.
-3. **Gemini streaming** (`src/lib/gemini.ts` + `POST /api/chat`) — Edge Runtime, 3-attempt retry, `callGemini` and `callGeminiJSON` variants. Only hits this tier when tiers 1-2 don't match.
+1. **Regex expense parser** (`src/lib/expense-parser.ts`) — parses `"phở 30k"` → `{item, amount, category}` with 0 API calls.
+2. **Scripted responses** (`src/lib/scripted-responses.ts`) — 500+ canned responses across 25 intents. Each entry has `ttsText` (emoji-free, for TTS).
+3. **LLM streaming** (`src/lib/infrastructure/llm/client.ts`) — Multi-provider unified client with 3-attempt retry. Supports Gemini, OpenAI, Zen.
+
+### LLM Infrastructure (`src/lib/infrastructure/llm/`)
+
+- `client.ts` — Unified client: `callGemini`, `callGeminiJSON`, `streamLLM`, `getLlmModel`. Provider selection via `AI_PROVIDER` env var. Auto-fallback between providers.
+- `batch.ts` — Batch processing (50% cheaper vs interactive). Used for Morning Briefs & News summaries.
+
+### Backtest Engine (`src/lib/market-data/backtest-engine.ts`)
+
+- **7 strategies:** buy-and-hold, sma-cross, breakout-52w, ma30w-stage2, tactical-allocation, wq-mean-reversion, wq-vol-breakout
+- **T+2.5 settlement:** Locked days enforcement — SELL blocked until `bars_passed >= 2`
+- **Realistic slippage:** ATC/ATO models, panic selling penalty
+- **Look-ahead fix:** Signal at bar(i), fill at bar(i+1) Open price
+
+### Strategy Engine (`src/lib/application/strategy-engine/`)
+
+- `strategy-manager.ts` — Strategy interface + manager, register & run all strategies
+- `ranking-module.ts` — Relative Strength ranking across ticker universe (IBD-style)
+- `report-module.ts` — Strategy report generation
+- `strategies/pullback-uptrend.ts` — MA50>MA200 + pullback to MA20 + volume confirmation
+- `strategies/volatility-contraction.ts` — VCP pattern (Minervini style)
+
+### Guru System
+
+5 investor personas (`src/lib/guru-personas.ts`) with mapped backtest configs (`src/lib/market-data/guru-strategies.ts`):
+- Livermore → breakout-52w, Minervini → volatility-contraction/ma30w-stage2, Darvas → breakout-52w, Buffett → sma-cross, Simons → wq-mean-reversion
 
 ### News System
 
 - **Crawl source**: CafeF RSS feeds via `src/lib/news/crawler.ts`
 - **Sentiment analysis**: Gemini-powered sentiment tagging per article
-- **AI summaries**: `gemini-batch.ts` for cost-efficient bulk summarization
+- **AI summaries**: `infrastructure/llm/batch.ts` for cost-efficient bulk summarization
 - **Cache**: Results cached to avoid redundant API calls
 
 ### Morning Brief
@@ -66,105 +122,117 @@ CRON_SECRET=
 - **Endpoint**: `POST /api/morning-brief` — AI Morning Brief (Node.js runtime)
 - **Generation**: `src/lib/morning-brief.ts` with `getMorningBriefCached`
 - **Sources**: `'gemini'` (full AI) or `'heuristic'` (rule-based fallback)
-- **Cache**: 24-hour TTL to avoid redundant generation
-- **Cron**: `POST /api/cron/morning-brief` for Vercel scheduled generation
-
-### Stock Screener
-
-- **Endpoint**: `GET /api/stock-screener` — VN stock screening
-- **Params**: `maxPE`, `maxPB`, `minROE`, `minMarketCap`, `minRating`, `exchange`
-- **Cache**: 30-minute TTL via `src/lib/market-data/stock-screener.ts`
+- **Cache**: 24-hour TTL
 
 ### API Routes
 
-- **`POST /api/chat`** — Edge Runtime. Custom Data Stream Protocol for Gemini streaming. Requires `GEMINI_API_KEY`.
-- **`POST /api/tts`** — Node.js Runtime. Edge TTS (Microsoft, free Vietnamese voice `vi-VN-HoaiMyNeural`). Returns audio blob.
-- **`GET /api/market-data`** — Node.js Runtime. Returns live `MarketSnapshot`: VN-Index (cafef), Gold SJC (Yahoo Finance USD/oz → VND/tael), USD/VND (SBV homepage with open.er-api.com fallback). Auto-refreshes every 5 minutes.
-- **`POST /api/cron/market-data`** — Node.js Runtime. CRON_SECRET Bearer auth. Same data as `/api/market-data` for Vercel cron scheduling.
-- **`GET /api/market`** — *(deprecated alias, points to `/api/market-data`)*
-- **`POST /api/morning-brief`** — Node.js Runtime. AI Morning Brief generation with 24h cache. Source: `'gemini'` or `'heuristic'`.
-- **`GET /api/news`** — Node.js Runtime. News crawl from CafeF RSS + Gemini sentiment analysis.
-- **`GET /api/stock-screener`** — Node.js Runtime. VN stock screening with 30-min cache. Params: `maxPE`, `maxPB`, `minROE`, `minMarketCap`, `minRating`, `exchange`.
-- **`POST /api/cron/morning-brief`** — Node.js Runtime. CRON_SECRET Bearer auth. Triggers morning brief generation on schedule.
+| Route | Runtime | Description |
+|-------|---------|-------------|
+| `POST /api/tts` | Node.js | Edge TTS (vi-VN-HoaiMyNeural) |
+| `GET /api/market-data` | Node.js | Live market snapshot (VN-Index, Gold SJC, USD/VND) |
+| `POST /api/morning-brief` | Node.js | AI Morning Brief (24h cache) |
+| `GET /api/news` | Node.js | CafeF news + Gemini sentiment |
+| `GET /api/stock-screener` | Node.js | VN stock screening (30min cache) |
+| `POST /api/backtest` | Node.js | Backtest Pro engine |
+| `POST /api/strategy-engine` | Node.js | Strategy signal generation |
+| `GET /api/portfolio/backtest` | Node.js | Portfolio backtest |
+| `GET /api/portfolio/projection` | Node.js | Portfolio projection |
+| `POST /api/cron/sync-market` | Node.js | EOD OHLCV sync (CRON_SECRET) |
+| `POST /api/cron/market-data` | Node.js | Market data refresh (CRON_SECRET) |
+| `POST /api/cron/morning-brief` | Node.js | Morning brief cron (CRON_SECRET) |
+| `POST /api/cron/macro-update` | Node.js | Macro data update (CRON_SECRET) |
+| `POST /api/cron/market-alert` | Node.js | Market alert push (CRON_SECRET) |
+
+### Dashboard Page Redirects (`src/proxy.ts`)
+
+Old routes are redirected to consolidated pages:
+- `/dashboard/budget` → `/dashboard/cashflow?tab=budget`
+- `/dashboard/ledger` → `/dashboard/cashflow?tab=ledger`
+- `/dashboard/personal-cpi` → `/dashboard/spending-insights?tab=inflation`
+- `/dashboard/sentiment` → `/dashboard/market-overview?tab=tam-ly`
+- `/dashboard/market` → `/dashboard/market-overview?tab=tai-san`
+- `/dashboard/macro` → `/dashboard/market-overview?tab=vi-mo`
 
 ### Data Persistence
 
 - **Guest users**: localStorage (budget pots, expenses, debts, gamification, onboarding state)
-- **Logged-in users**: Supabase PostgreSQL (RLS-protected, migration tooling ready)
-- `src/lib/supabase/client.ts` — Browser singleton Supabase client
-- `src/lib/supabase/server.ts` — Server-side Supabase client (for Server Components / Route Handlers)
-- `src/lib/supabase/middleware.ts` — SSR auth helper for Middleware
-- `src/lib/supabase/migrate-local.ts` — One-time localStorage → Supabase migration (sets `vietfi_migrated` flag)
-- `src/lib/supabase/user-data.ts` — Hybrid DAL: Supabase for logged-in users, localStorage fallback for guests
+- **Logged-in users**: Supabase PostgreSQL (RLS-protected)
+- `src/lib/supabase/client.ts` — Browser singleton
+- `src/lib/supabase/server.ts` — Server-side client
+- `src/lib/supabase/middleware.ts` — SSR auth helper
+- `src/lib/supabase/migrate-local.ts` — localStorage → Supabase migration
+- `src/lib/supabase/user-data.ts` — Hybrid DAL (Supabase for logged-in, localStorage for guests)
 
-### Gamification System (`src/lib/gamification.ts`)
+### Gamification System
 
-XP engine with 8 action types (log_expense=10, pay_debt=50, etc.), 5 mascot levels, daily quests, streak tracking, and 8 badges (bronze/silver/gold/diamond tiers). All state lives in localStorage under keys managed by this module.
+**Domain** (`src/lib/domain/gamification/rules.ts`): Pure logic — XP table, levels, RBAC (MEMBER/PRO/MASTER/LEGEND).
+**Application** (`src/lib/application/gamification/index.ts`): Orchestration — daily quests, streaks, badges, XP events.
 
 ### Calculation Engines (pure TypeScript, no AI calls)
 
 | File | Purpose |
 |------|---------|
-| `src/lib/calculations/debt-optimizer.ts` | DTI + Snowball/Avalanche month-by-month simulation |
-| `src/lib/calculations/fg-index.ts` | Fear & Greed Index for VN market (5 weighted indicators) |
-| `src/lib/calculations/personal-cpi.ts` | Personal inflation vs official CPI (7 GSO categories) |
-| `src/lib/calculations/risk-scoring.ts` | 5 prospect theory questions → risk profile + allocation |
+| `src/lib/calculations/debt-optimizer.ts` | DTI + Snowball/Avalanche simulation |
+| `src/lib/calculations/fg-index.ts` | Fear & Greed Index for VN market |
+| `src/lib/calculations/personal-cpi.ts` | Personal inflation vs official CPI |
+| `src/lib/calculations/risk-scoring.ts` | Prospect theory → risk profile + allocation |
+| `src/lib/calculations/rebalance.ts` | Portfolio rebalancing logic |
+| `src/lib/calculations/ledger-summary.ts` | Ledger transaction aggregation |
 
 ### Dashboard Layout (`src/app/dashboard/`)
 
-All dashboard pages share `dashboard/layout.tsx` which mounts: sidebar navigation, `GamificationBar`, and `VetVangFloat` mascot. New dashboard pages go here and are auto-discovered by the sidebar.
+All dashboard pages share `dashboard/layout.tsx` which mounts: sidebar navigation, `GamificationBar`, and `VetVangFloat` mascot.
 
-**Existing pages**: budget, debt, housing, leaderboard, learn, macro, market, news, personal-cpi, portfolio, risk-profile, screener, sentiment
+**Active pages**: backtest, cashflow, debt, gurus, housing, leaderboard, learn, market-overview, news, portfolio, risk-profile, spending-insights
+
+### Components (`src/components/`)
+
+| Folder | Contents |
+|--------|----------|
+| `auth/` | LoginForm, RegisterForm, OAuthButtons |
+| `charts/` | TradingViewChart (lightweight-charts candlestick) |
+| `dashboard/` | SmartWeightSlider |
+| `debt/` | AddDebtModal, DTIDominoGauge, ExtraPaymentSlider, FinancialTriageModal, PayDebtModal, TriageDoctor |
+| `gamification/` | Badges, Celebration, RequireTier, ShareCard, WeeklyReport, XPToast |
+| `onboarding/` | QuickSetupWizard |
+| `portfolio/` | CashflowDNA, GoldTracker |
+| `ui/` | CyberBackground, CyberCard, CyberTypography |
+
+### Market Overview Module (`src/lib/market-overview/`)
+
+| File | Purpose |
+|------|---------|
+| `types.ts` | Market overview type definitions |
+| `mappers.ts` | Data transformation mappers |
+| `formatters.ts` | Display formatters |
+| `useMarketOverview.ts` | React hook for market overview data |
 
 ### Key lib Files
 
 | File | Purpose |
 |------|---------|
-| `src/lib/storage.ts` | Typed localStorage wrapper — 36 typed accessors for all 18 localStorage keys, server-safe |
-| `src/lib/types/budget.ts` | Shared `BudgetPot` and `Expense` type definitions |
-| `src/lib/supabase/useUserData.ts` | React hooks: `useUserBudget`, `useUserDebts`, `useUserGamification` (hybrid DAL) |
-| `src/lib/gemini-batch.ts` | Gemini batch API (50% cheaper vs interactive), used for Morning Briefs & News summaries |
-| `src/lib/morning-brief.ts` | Morning brief generation with 24h cache + heuristic fallback |
-| `src/lib/news/crawler.ts` | News crawling from CafeF RSS feeds |
-| `src/lib/market-data/stock-screener.ts` | VN stock screening logic |
-| `src/lib/market-data/crawler.ts` | Market data crawling (VN-Index, Gold, USD/VND) |
-| `src/lib/market-data/parser.ts` | Market data parsing & normalization |
-| `src/lib/market-alert.ts` | Push notification alerts for market price movements |
-| `src/lib/sounds.ts` | Sound effect management |
-| `src/lib/utils.ts` | General utility functions |
-| `src/lib/onboarding-state.ts` | Onboarding state management |
-| `src/components/vet-vang/AnimatedParrot.tsx` | Lottie-based animated mascot component |
-
-### Extracted Dashboard Components
-
-| Component | Location | Purpose |
-|-----------|----------|---------|
-| `MarketSection` | `src/app/dashboard/components/MarketSection.tsx` | High-fidelity market grid (lg:col-span-12), side-by-side pinned element support, FG gauge, and synchronized Cyber-Technical cards. |
-| `NetWorthCard` | `src/app/dashboard/page.tsx` | Signature feature: Large-scale metric display (Triệu/Tỷ VND), monthly growth bar chart with tooltips, and localized vault status. |
-| `DailyQuestSection` | `src/app/dashboard/components/DailyQuestSection.tsx` | Self-contained quest polling, completion toast, confetti using the Cyber-Technical design language. |
-| `NotificationBanner` | `src/app/dashboard/components/NotificationBanner.tsx` | Push notification permission banner, self-managed dismissed state. |
-
-> `src/app/dashboard/page.tsx` — Orchestrates the master dashboard layout. Uses a logic-driven side-by-side grid for Net Worth and Market metrics. All components follow the synchronized "Cyber-Technical" aesthetic.
-
-### Animations & Mascot
-
-- **Framer Motion**: Component animations throughout the UI
-- **Lottie**: Mascot animation parts in `public/animations/`
-- `src/components/vet-vang/AnimatedParrot.tsx` — Lottie-powered animated Vẹt Vàng
-- `src/app/test/lottie/page.tsx` — Test page for Lottie animation development
-
-### PWA
-
-- Service worker at `public/sw.js` for offline support
+| `src/lib/infrastructure/persistence/storage.ts` | Typed localStorage wrapper (server-safe) |
+| `src/lib/types/budget.ts` | Shared BudgetPot and Expense types |
+| `src/lib/supabase/useUserData.ts` | React hooks: useUserBudget, useUserDebts, useUserGamification |
+| `src/lib/market-data/ohlcv-db.ts` | OHLCV database query layer |
+| `src/lib/market-data/price-history.ts` | Price history utilities |
+| `src/lib/market-alert.ts` | Push notification alerts for price movements |
+| `src/lib/api-security.ts` | Rate limiting + client identification |
+| `src/lib/llm-limiter.ts` | LLM-specific rate limiting |
+| `src/lib/saved-strategies.ts` | Saved strategy management |
+| `src/lib/stores/ledger-store.ts` | Ledger state store |
+| `src/lib/constants/allocations.ts` | Default allocation constants |
 
 ---
 
 ## Code Style
 
 - **Path alias**: `@/*` maps to `./src/*` (tsconfig.json)
-- **Styling**: Tailwind CSS v4 (`src/app/globals.css`). CSS custom properties + `.glass-card`, `.text-gradient`, `.bg-gradient-primary` utility classes are defined there. Do not use inline styles for these.
+- **Styling**: Tailwind CSS v4 (`src/app/globals.css`). CSS custom properties + `.glass-card`, `.text-gradient`, `.bg-gradient-primary` utility classes. No inline styles for these.
 - **Animations**: Framer Motion for component animations. Lottie JSON parts for the mascot in `public/animations/`.
 - **TypeScript**: Strict mode. Small, focused files (200–500 lines typical). Extract utilities rather than adding to large modules.
-- **Vietnamese context**: All UI text, canned responses, and financial logic must use Vietnamese currency (VND), Vietnamese financial terminology, and VN-specific financial context (SJC gold, VN-Index, USD/VND, Sacombank Eximbank rates).
+- **Vietnamese context**: All UI text, canned responses, and financial logic must use Vietnamese currency (VND), Vietnamese financial terminology, and VN-specific financial context (SJC gold, VN-Index, USD/VND).
+- **DDD compliance**: New code MUST follow the 3-layer architecture. Domain logic in `domain/`, orchestration in `application/`, external integrations in `infrastructure/`.
+- **Deprecation pattern**: When moving files, create barrel re-exports with `@deprecated` tags pointing to new location.
 
 ---
